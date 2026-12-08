@@ -18,6 +18,58 @@ WORKING_DIR = (
 WORKING_DIR.mkdir(exist_ok=True, parents=True)
 
 
+def format_exception(exc: BaseException) -> str:
+    """把异常及其 cause 链格式化成可读文本。异步 httpx 的 ConnectError 本身经常是空字符串。"""
+    parts = []
+    current = exc
+    seen = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        detail = str(current).strip() or repr(current)
+        parts.append(f"{type(current).__name__}: {detail}")
+        current = current.__cause__ or current.__context__
+    return " <- ".join(parts)
+
+
+async def download_zip(url: str, dest: Path) -> None:
+    """
+    下载 ZIP。
+
+    先按系统代理下载。Windows 系统代理会导致 MinerU CDN 的 TLS 握手被中断，
+    这种情况下改为直连重试。
+    """
+    last_error: Optional[BaseException] = None
+    for trust_env in (True, False):
+        try:
+            async with httpx.AsyncClient(
+                timeout=300.0,
+                follow_redirects=True,
+                trust_env=trust_env,
+            ) as client:
+                async with client.stream("GET", url) as response:
+                    response.raise_for_status()
+                    with open(dest, "wb") as file:
+                        async for chunk in response.aiter_bytes():
+                            file.write(chunk)
+            if last_error is not None:
+                logger.warning(
+                    "系统代理下载 ZIP 失败，已改为直连成功: {}",
+                    format_exception(last_error),
+                )
+            return
+        except Exception as exc:
+            last_error = exc
+            logger.warning(
+                "下载 ZIP 失败，trust_env={}: {}",
+                trust_env,
+                format_exception(exc),
+            )
+            if dest.exists():
+                dest.unlink()
+
+    raise RuntimeError(f"下载 ZIP 失败: {format_exception(last_error)}") from last_error
+
+
 async def start_extraction(oss_key: str) -> dict:
     """
     开始提取流程（异步）
@@ -34,14 +86,14 @@ async def start_extraction(oss_key: str) -> dict:
         logger.error(f"论文不存在: {oss_key}")
         raise ValueError(f"论文不存在: {oss_key}")
 
-    if paper.get("status") != "uploaded":
+    if paper.get("status") not in ("uploaded", "error"):
         logger.warning(
             f"论文状态不正确，无法开始提取: {oss_key}, 状态: {paper.get('status')}"
         )
         raise ValueError(f"论文状态不正确，无法开始提取: {paper.get('status')}")
 
     # 更新状态为解析中
-    update_paper(oss_key, {"status": "parsing"})
+    update_paper(oss_key, {"status": "parsing", "error": None})
     logger.debug(f"论文状态已更新为 parsing: {oss_key}")
 
     # 创建 MinerU 任务
@@ -139,11 +191,7 @@ async def process_extraction(oss_key: str, task_id: str):
         zip_path = task_dir / f"{task_id}.zip"
 
         logger.debug(f"下载 ZIP 文件: {oss_key}, url: {full_zip_url}")
-        async with httpx.AsyncClient(timeout=300.0) as client:
-            response = await client.get(full_zip_url)
-            response.raise_for_status()
-            with open(zip_path, "wb") as f:
-                f.write(response.content)
+        await download_zip(full_zip_url, zip_path)
         logger.debug(
             f"ZIP 文件下载完成: {oss_key}, 大小: {zip_path.stat().st_size} bytes"
         )
@@ -194,10 +242,14 @@ async def process_extraction(oss_key: str, task_id: str):
 
     except Exception as e:
         # 更新为错误状态
-        logger.error(
-            f"论文提取失败: {oss_key}, task_id: {task_id}, 错误: {e}", exc_info=True
+        error_text = format_exception(e)
+        logger.opt(exception=True).error(
+            "论文提取失败: {}, task_id: {}, 错误: {}",
+            oss_key,
+            task_id,
+            error_text,
         )
-        update_paper(oss_key, {"status": "error", "error": str(e)})
+        update_paper(oss_key, {"status": "error", "error": error_text})
 
 
 async def stop_extraction(oss_key: str) -> dict:

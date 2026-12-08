@@ -265,7 +265,7 @@ const PaperManagement = () => {
   };
 
   // 判断按钮是否可用
-  const canExtract = (status: PaperStatus) => status === 'uploaded';
+  const canExtract = (status: PaperStatus) => status === 'uploaded' || status === 'error';
   const canAnalyze = (status: PaperStatus) => status === 'extracted';
   const canDelete = (_status: PaperStatus) => true; // 所有状态都可以删除
 
@@ -439,7 +439,7 @@ const PaperManagement = () => {
                                 onClick={() => handleStartExtraction(paper.oss_key)}
                                 className="px-3 py-1 bg-blue-500 text-white rounded hover:bg-blue-600 transition-colors text-xs"
                               >
-                                提取
+                                {paper.status === 'error' ? '重新提取' : '提取'}
                               </button>
                             )}
                             {isExtracting && (

@@ -2,12 +2,12 @@
 
 import os
 import zipfile
-import httpx
 from fastapi import APIRouter, UploadFile, File, HTTPException, status
 from pathlib import Path
 from typing import List, Optional
 from pydantic import BaseModel
 from src.core.clients import get_oss_client
+from src.services.mineru_extraction_service import download_zip
 from src.services.storage_service import load_papers, save_papers
 from datetime import datetime
 
@@ -239,12 +239,7 @@ async def download_and_extract(request: DownloadAndExtractRequest):
         zip_path = task_dir / f"{request.task_id}.zip"
 
         # 下载 ZIP 文件
-        async with httpx.AsyncClient(timeout=300.0) as client:
-            response = await client.get(request.zip_url)
-            response.raise_for_status()
-
-            with open(zip_path, "wb") as f:
-                f.write(response.content)
+        await download_zip(request.zip_url, zip_path)
 
         # 解压 ZIP 文件
         with zipfile.ZipFile(zip_path, "r") as zip_ref:
@@ -268,11 +263,6 @@ async def download_and_extract(request: DownloadAndExtractRequest):
             task_dir=str(task_dir),
             markdown_path=markdown_path,
             message="下载和解压成功",
-        )
-    except httpx.HTTPError as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"下载文件失败: {str(e)}",
         )
     except zipfile.BadZipFile:
         raise HTTPException(
